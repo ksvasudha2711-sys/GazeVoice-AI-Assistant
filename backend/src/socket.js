@@ -4,11 +4,12 @@ const config = require('./config');
 const { getOne, getAll } = require('./db');
 
 const activeUsers = new Map(); // userId -> Set<socketId>
+const activeUserRoles = new Map(); // userId -> role
 
 function initSocket(httpServer) {
   const io = new Server(httpServer, {
     cors: {
-      origin: config.clientOrigin,
+      origin: true,
       methods: ['GET', 'POST', 'PATCH', 'PUT', 'DELETE'],
       credentials: true,
     },
@@ -43,14 +44,25 @@ function initSocket(httpServer) {
       activeUsers.set(id, new Set());
     }
     activeUsers.get(id).add(socket.id);
+    if (role) {
+      activeUserRoles.set(Number(id), role);
+    }
 
     socket.join(`user:${id}`);
     socket.join(`role:${role}`);
 
-    io.emit('presence:update', await getOnlinePresence());
+    try {
+      io.emit('presence:update', await getOnlinePresence());
+    } catch (err) {
+      console.error('Presence update on connect failed:', err.message);
+    }
 
     socket.on('presence:ping', async () => {
-      socket.emit('presence:update', await getOnlinePresence());
+      try {
+        socket.emit('presence:update', await getOnlinePresence());
+      } catch (err) {
+        console.error('Presence ping failed:', err.message);
+      }
     });
 
     socket.on('disconnect', async () => {
@@ -59,9 +71,14 @@ function initSocket(httpServer) {
         sockets.delete(socket.id);
         if (sockets.size === 0) {
           activeUsers.delete(id);
+          activeUserRoles.delete(Number(id));
         }
       }
-      io.emit('presence:update', await getOnlinePresence());
+      try {
+        io.emit('presence:update', await getOnlinePresence());
+      } catch (err) {
+        console.error('Presence update on disconnect failed:', err.message);
+      }
     });
   });
 
@@ -80,7 +97,15 @@ async function getOnlinePresence() {
   }
 
   if (activeIds.length > 0) {
-    const rows = await getAll('SELECT id, role FROM users WHERE id = ANY($1::int[])', [activeIds]);
+    let rows = [];
+    try {
+      rows = await getAll('SELECT id, role FROM users WHERE id = ANY($1::int[])', [activeIds]);
+    } catch (err) {
+      console.error('Presence DB query error (using cached roles):', err.message);
+      rows = activeIds
+        .map((uid) => ({ id: uid, role: activeUserRoles.get(uid) }))
+        .filter((r) => Boolean(r.role));
+    }
     for (const row of rows) {
       if (row.role === 'caregiver') onlineCaregiverIds.push(row.id);
       if (row.role === 'doctor') onlineDoctorIds.push(row.id);

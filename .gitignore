@@ -12,3 +12,5 @@ backend/data/*.db
 backend/data/*.db-shm
 backend/data/*.db-wal
 .neon
+
+backend/schema-output.txt
